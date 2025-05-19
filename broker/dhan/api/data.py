@@ -1,4 +1,3 @@
-import http.client
 import json
 import os
 from datetime import datetime, timedelta
@@ -8,7 +7,9 @@ from broker.dhan.mapping.transform_data import map_exchange_type
 import urllib.parse
 import logging
 import jwt
-import requests
+import httpx
+from utils.httpx_client import get_httpx_client
+from broker.dhan.api.baseurl import get_url
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -21,7 +22,9 @@ def get_api_response(endpoint, auth, method="POST", payload=''):
     if not client_id:
         raise Exception("Could not extract client ID from auth token")
     
-    conn = http.client.HTTPSConnection("api.dhan.co")
+    # Get the shared httpx client with connection pooling
+    client = get_httpx_client()
+    
     headers = {
         'access-token': AUTH_TOKEN,
         'client-id': client_id,
@@ -29,14 +32,22 @@ def get_api_response(endpoint, auth, method="POST", payload=''):
         'Accept': 'application/json',
     }
     
-    logger.info(f"Making request to {endpoint}")
+    url = get_url(endpoint)
+    
+    logger.info(f"Making request to {url}")
     logger.info(f"Headers: {headers}")
     logger.info(f"Payload: {payload}")
     
-    conn.request(method, endpoint, payload, headers)
-    res = conn.getresponse()
-    data = res.read()
-    response = json.loads(data.decode("utf-8"))
+    if method == "GET":
+        res = client.get(url, headers=headers)
+    elif method == "POST":
+        res = client.post(url, headers=headers, content=payload)
+    else:
+        res = client.request(method, url, headers=headers, content=payload)
+    
+    # Add status attribute for compatibility with existing codebase
+    res.status = res.status_code
+    response = json.loads(res.text)
     
     logger.info(f"Response status: {res.status}")
     logger.info(f"Response: {json.dumps(response, indent=2)}")
