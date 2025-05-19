@@ -1,4 +1,4 @@
-import http.client
+import httpx
 import json
 import os
 from database.auth_db import get_auth_token
@@ -6,6 +6,8 @@ from database.token_db import get_token
 from database.token_db import get_br_symbol , get_oa_symbol, get_symbol
 from broker.dhan.mapping.transform_data import transform_data , map_product_type, reverse_map_product_type, transform_modify_order_data
 from broker.dhan.mapping.transform_data import map_exchange_type, map_exchange
+from utils.httpx_client import get_httpx_client
+from broker.dhan.api.baseurl import get_url
 
 
 def get_api_response(endpoint, auth, method="GET", payload=''):
@@ -13,16 +15,55 @@ def get_api_response(endpoint, auth, method="GET", payload=''):
     AUTH_TOKEN = auth
     api_key = os.getenv('BROKER_API_KEY')
 
-    conn = http.client.HTTPSConnection("api.dhan.co")
+    # Get the shared httpx client with connection pooling
+    client = get_httpx_client()
+    
     headers = {
         'access-token': AUTH_TOKEN,
         'Content-Type': 'application/json',
         'Accept': 'application/json',
     }
-    conn.request(method, endpoint, payload, headers)
-    res = conn.getresponse()
-    data = res.read()
-    return json.loads(data.decode("utf-8"))
+    
+    url = get_url(endpoint)
+    
+    try:
+        if method == "GET":
+            response = client.get(url, headers=headers)
+        elif method == "POST":
+            response = client.post(url, headers=headers, content=payload)
+        else:
+            response = client.request(method, url, headers=headers, content=payload)
+        
+        # Add status attribute for compatibility with existing codebase
+        response.status = response.status_code
+        
+        # Parse the response JSON
+        response_data = json.loads(response.text)
+        
+        # Check for API errors in the response
+        if isinstance(response_data, dict):
+            # Some Dhan API errors come in this format
+            if response_data.get('status') == 'failed' or response_data.get('status') == 'error':
+                error_data = response_data.get('data', {})
+                if error_data:
+                    error_code = list(error_data.keys())[0] if error_data else 'unknown'
+                    error_message = error_data.get(error_code, 'Unknown error')
+                    print(f"API Error: {error_code} - {error_message}")
+                    # Return the error response for further handling
+                    return response_data
+            
+            # Other Dhan API errors might come in this format
+            if response_data.get('errorType'):
+                print(f"API Error: {response_data.get('errorCode')} - {response_data.get('errorMessage')}")
+                # Return the error response for further handling
+                return response_data
+        
+        return response_data
+        
+    except Exception as e:
+        # Handle connection or parsing errors
+        print(f"Error in API request to {url}: {str(e)}")
+        return {'errorType': 'ConnectionError', 'errorMessage': str(e)}
 
 def get_order_book(auth):
     return get_api_response("/v2/orders",auth)
@@ -43,7 +84,13 @@ def get_open_position(tradingsymbol, exchange, product, auth):
     positions_data = get_positions(auth)
     net_qty = '0'
     
-    if positions_data:
+    # Check if positions_data is an error response
+    if isinstance(positions_data, dict) and (positions_data.get('errorType') or positions_data.get('status') == 'failed' or positions_data.get('status') == 'error'):
+        print(f"Error getting positions for {tradingsymbol}: {positions_data.get('errorMessage', 'API Error')}")
+        return net_qty
+    
+    # Only process if positions_data is valid and not an error
+    if positions_data and isinstance(positions_data, list):
         for position in positions_data:
             if position.get('tradingSymbol') == tradingsymbol and position.get('exchangeSegment') == map_exchange_type(exchange) and position.get('productType') == product:
                 net_qty = position.get('netQty', '0')
@@ -66,10 +113,14 @@ def place_order_api(data,auth):
 
     print(payload)
 
-    conn = http.client.HTTPSConnection("api.dhan.co")
-    conn.request("POST", "/v2/orders", payload, headers)
-    res = conn.getresponse()
-    response_data = json.loads(res.read().decode("utf-8"))
+    # Get the shared httpx client with connection pooling
+    client = get_httpx_client()
+    
+    url = get_url("/v2/orders")
+    res = client.post(url, headers=headers, content=payload)
+    # Add status attribute for compatibility with existing codebase
+    res.status = res.status_code
+    response_data = json.loads(res.text)
     print(response_data)
     if response_data:
         orderid = response_data['orderId']
@@ -229,12 +280,20 @@ def cancel_order(orderid,auth):
     }
     
     
-    # Establish the connection and send the request
-    conn = http.client.HTTPSConnection("api.dhan.co")
-    conn.request("DELETE", f"/v2/orders/{orderid}", headers=headers)  # Append the order ID to the URL
+    # Get the shared httpx client with connection pooling
+    client = get_httpx_client()
     
-    res = conn.getresponse()
-    data = json.loads(res.read().decode("utf-8"))
+    # Construct the URL for deleting the order
+    url = get_url(f"/v2/orders/{orderid}")
+    
+    # Make the DELETE request using httpx
+    res = client.delete(url, headers=headers)
+    
+    # Add status attribute for compatibility with existing codebase
+    res.status = res.status_code
+    
+    # Parse the response
+    data = json.loads(res.text)
 
     
     # Check if the request was successful
@@ -269,10 +328,20 @@ def modify_order(data,auth):
 
     print(payload)
 
-    conn = http.client.HTTPSConnection("api.dhan.co")
-    conn.request("PUT", f"/v2/orders/{orderid}", payload, headers)
-    res = conn.getresponse()
-    data = json.loads(res.read().decode("utf-8"))
+    # Get the shared httpx client with connection pooling
+    client = get_httpx_client()
+    
+    # Construct the URL for modifying the order
+    url = get_url(f"/v2/orders/{orderid}")
+    
+    # Make the PUT request using httpx
+    res = client.put(url, headers=headers, content=payload)
+    
+    # Add status attribute for compatibility with existing codebase
+    res.status = res.status_code
+    
+    # Parse the response
+    data = json.loads(res.text)
     print(data)
     #return {"status": "error", "message": data.get("message", "Failed to modify order")}, res.status
 
