@@ -39,19 +39,24 @@ logger = logging.getLogger(__name__)
 
 def get_sandbox_db_path():
     """Get the path to sandbox database"""
-    # Check multiple possible locations
-    db_locations = [
-        os.path.join(parent_dir, 'sandbox_data', 'sandbox.db'),
-        os.path.join(parent_dir, 'db', 'sandbox.db'),
-        os.path.join(parent_dir, 'sandbox', 'sandbox.db'),
-    ]
+    # Get from environment variable or use default
+    sandbox_db_url = os.getenv('SANDBOX_DATABASE_URL', 'sqlite:///db/sandbox.db')
 
-    for db_path in db_locations:
-        if os.path.exists(db_path):
-            return db_path
+    # Extract path from URL
+    if sandbox_db_url.startswith('sqlite:///'):
+        db_path = sandbox_db_url.replace('sqlite:///', '')
 
-    # If not found, use default location
-    default_path = db_locations[0]
+        # Make it absolute if it's relative
+        if not os.path.isabs(db_path):
+            db_path = os.path.join(parent_dir, db_path)
+
+        # Create directory if it doesn't exist
+        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+
+        return db_path
+
+    # Fallback to default
+    default_path = os.path.join(parent_dir, 'db', 'sandbox.db')
     os.makedirs(os.path.dirname(default_path), exist_ok=True)
     return default_path
 
@@ -163,10 +168,9 @@ def create_all_tables(conn):
     conn.execute(text("""
         CREATE TABLE IF NOT EXISTS sandbox_config (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            key VARCHAR(50) UNIQUE NOT NULL,
-            value TEXT NOT NULL,
+            config_key VARCHAR(100) UNIQUE NOT NULL,
+            config_value TEXT NOT NULL,
             description TEXT,
-            created_at DATETIME NOT NULL DEFAULT (CURRENT_TIMESTAMP),
             updated_at DATETIME NOT NULL DEFAULT (CURRENT_TIMESTAMP)
         )
     """))
@@ -205,7 +209,7 @@ def create_all_indexes(conn):
     conn.execute(text("CREATE INDEX IF NOT EXISTS idx_funds_user ON sandbox_funds(user_id)"))
 
     # Index for sandbox_config
-    conn.execute(text("CREATE INDEX IF NOT EXISTS idx_config_key ON sandbox_config(key)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS idx_config_key ON sandbox_config(config_key)"))
 
     conn.commit()
     logger.info("✅ All indexes created successfully")
@@ -232,23 +236,32 @@ def insert_default_config(conn):
     """Insert default configuration values"""
 
     default_configs = [
-        ('initial_capital', '10000000.00', 'Initial capital for new sandbox users (₹1 Crore)'),
+        ('starting_capital', '10000000.00', 'Starting virtual capital in INR (₹1 Crore)'),
+        ('reset_day', 'Sunday', 'Day of week for automatic fund reset'),
+        ('reset_time', '00:00', 'Time for automatic fund reset (IST)'),
         ('order_check_interval', '5', 'Interval in seconds to check pending orders'),
+        ('mtm_update_interval', '5', 'Interval in seconds to update MTM (0 = manual only)'),
+        ('nse_bse_square_off_time', '15:15', 'Square-off time for NSE/BSE MIS positions (IST)'),
+        ('cds_bcd_square_off_time', '16:45', 'Square-off time for CDS/BCD MIS positions (IST)'),
+        ('mcx_square_off_time', '23:30', 'Square-off time for MCX MIS positions (IST)'),
+        ('ncdex_square_off_time', '17:00', 'Square-off time for NCDEX MIS positions (IST)'),
+        ('equity_mis_leverage', '5', 'Leverage multiplier for equity MIS (NSE/BSE)'),
+        ('equity_cnc_leverage', '1', 'Leverage multiplier for equity CNC (NSE/BSE)'),
+        ('futures_leverage', '10', 'Leverage multiplier for all futures (NFO/BFO/CDS/BCD/MCX/NCDEX)'),
+        ('option_buy_leverage', '1', 'Leverage multiplier for buying options (full premium)'),
+        ('option_sell_leverage', '10', 'Leverage multiplier for selling options'),
         ('order_rate_limit', '10', 'Maximum orders per second'),
         ('api_rate_limit', '50', 'Maximum API calls per second'),
-        ('enable_partial_fills', 'false', 'Whether to enable partial order fills'),
-        ('enable_holdings', 'false', 'Whether to track T+1 settlements to holdings'),
-        ('margin_multiplier_cnc', '1.0', 'Margin multiplier for CNC orders'),
-        ('margin_multiplier_mis', '5.0', 'Margin multiplier for MIS orders'),
-        ('margin_multiplier_nrml', '3.0', 'Margin multiplier for NRML orders'),
+        ('smart_order_rate_limit', '2', 'Maximum smart orders per second'),
+        ('smart_order_delay', '0.5', 'Delay between multi-leg smart orders (seconds)'),
     ]
 
     for key, value, description in default_configs:
         # Check if config exists
-        result = conn.execute(text("SELECT 1 FROM sandbox_config WHERE key = :key"), {'key': key})
+        result = conn.execute(text("SELECT 1 FROM sandbox_config WHERE config_key = :key"), {'key': key})
         if not result.fetchone():
             conn.execute(text("""
-                INSERT INTO sandbox_config (key, value, description)
+                INSERT INTO sandbox_config (config_key, config_value, description)
                 VALUES (:key, :value, :description)
             """), {'key': key, 'value': value, 'description': description})
             logger.info(f"✅ Added config: {key} = {value}")
